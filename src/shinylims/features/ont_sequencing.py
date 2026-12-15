@@ -18,17 +18,17 @@ from shinywidgets import output_widget, reactive_read, render_widget
 
 from shinylims.features.samples import _seq_limsid_matches, _split_seq_limsids
 from shinylims.ui_helpers.table_controls import (
+    ALL_COLUMNS_PRESET,
     COLVIS_COLUMN_TEXT,
     DATE_VALUE_RENDERER,
     FILTER_BUILDER_LANGUAGE,
+    all_columns_preset_button,
     build_filter_status_bar,
     clear_all_filters_script,
     deselect_all_columns_button,
     export_options,
     filter_state_draw_callback,
-    preset_column_defs,
     searchbuilder_title_defs,
-    select_all_columns_button,
     truncated_text_renderer,
     visibility_preset_button,
 )
@@ -64,8 +64,9 @@ COLUMN_PRESETS = [
     ]),
 ]
 
-DEFAULT_COLUMN_PRESET = "🏃 Run Overview"
-DEFAULT_PRESET_COLUMNS = dict(COLUMN_PRESETS)[DEFAULT_COLUMN_PRESET]
+# The table opens with every column showing (the Presets menu's All Columns).
+# Only a default -- stateSave restores a returning visitor's own columns over it.
+DEFAULT_COLUMN_PRESET = ALL_COLUMNS_PRESET
 
 
 ##############################
@@ -213,7 +214,7 @@ def ont_seq_server(ont_seq_df, input):
                     "text": "Presets",
                     "className": "dt-preset-menu",
                     "buttons": [
-                        select_all_columns_button(),
+                        all_columns_preset_button(dat.columns, table_key=TABLE_KEY),
                         deselect_all_columns_button(),
                         *(
                             visibility_preset_button(
@@ -304,7 +305,7 @@ def ont_seq_server(ont_seq_df, input):
                 report_row_state=True,
                 default_preset=DEFAULT_COLUMN_PRESET,
             ),
-            columnDefs=preset_column_defs(DEFAULT_PRESET_COLUMNS, dat.columns) + [
+            columnDefs=[
                 {
                     "targets": comment_index,
                     "className": "left-column",

@@ -174,6 +174,25 @@ def select_all_columns_button(*, text: str = "Select All") -> dict[str, object]:
     }
 
 
+ALL_COLUMNS_PRESET = "📋 All Columns"
+
+
+def all_columns_preset_button(all_columns, *, table_key: str) -> dict[str, object]:
+    """Return the "All Columns" preset button: every column of the table.
+
+    Unlike ``select_all_columns_button`` it is a tracked preset, so the toolbar
+    can name it as the active one -- the tables start on it (pass
+    ``ALL_COLUMNS_PRESET`` as ``default_preset`` to ``filter_state_draw_callback``).
+    Built from the table's own columns, so it can't fall behind the query.
+    """
+    return visibility_preset_button(
+        list(all_columns),
+        all_columns,
+        text=ALL_COLUMNS_PRESET,
+        table_key=table_key,
+    )
+
+
 def deselect_all_columns_button(*, text: str = "Deselect All") -> dict[str, object]:
     """Return a DataTables button config that hides every column."""
     return {

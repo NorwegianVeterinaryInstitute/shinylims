@@ -10,7 +10,6 @@ from shinylims.features.samples import (
     COLUMN_PRESETS,
     SAMPLES_TABLE_STATE_KEY,
     DEFAULT_COLUMN_PRESET,
-    DEFAULT_PRESET_COLUMNS,
     _batch_filter_non_matches_csv,
     _find_batch_filter_matches,
     _split_seq_limsids,
@@ -27,6 +26,7 @@ from shinylims.integrations.queries.samples import (
     _prep_platform,
     _sum_prices,
 )
+from shinylims.ui_helpers.table_controls import ALL_COLUMNS_PRESET
 
 
 def test_find_batch_filter_matches_returns_sorted_non_matches():
@@ -149,11 +149,11 @@ def test_every_column_preset_shows_the_sample_identifier():
         assert "LIMS ID" in columns, f"{label} has no sample identifier"
 
 
-def test_default_preset_is_one_of_the_presets_on_the_menu():
-    """The toolbar labels the default by name, so a default that no button can
-    re-apply would leave the visitor unable to get back to it."""
-    assert DEFAULT_COLUMN_PRESET in dict(COLUMN_PRESETS)
-    assert DEFAULT_PRESET_COLUMNS == dict(COLUMN_PRESETS)[DEFAULT_COLUMN_PRESET]
+def test_table_starts_on_the_all_columns_preset():
+    """The toolbar labels the default by name; All Columns is the button that
+    re-applies it, so no named preset may reuse that label."""
+    assert DEFAULT_COLUMN_PRESET == ALL_COLUMNS_PRESET
+    assert ALL_COLUMNS_PRESET not in dict(COLUMN_PRESETS)
 
 
 def test_table_state_key_is_not_shared_with_the_sequencing_table():

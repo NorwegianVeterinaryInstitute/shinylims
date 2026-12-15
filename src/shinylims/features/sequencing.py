@@ -15,17 +15,17 @@ import plotly.graph_objects as go
 
 from shinylims.features.samples import _seq_limsid_matches, _split_seq_limsids
 from shinylims.ui_helpers.table_controls import (
+    ALL_COLUMNS_PRESET,
     COLVIS_COLUMN_TEXT,
     searchbuilder_title_defs,
     DATE_VALUE_RENDERER,
     FILTER_BUILDER_LANGUAGE,
+    all_columns_preset_button,
     build_filter_status_bar,
     clear_all_filters_script,
     deselect_all_columns_button,
     export_options,
     filter_state_draw_callback,
-    preset_column_defs,
-    select_all_columns_button,
     truncated_text_renderer,
     visibility_preset_button,
 )
@@ -102,11 +102,9 @@ COLUMN_PRESETS = [
     ]),
 ]
 
-# The table opens on this one rather than all 25 columns: a first-time visitor
-# gets a readable run list instead of a wall of horizontal scroll. Only a
-# default -- stateSave restores a returning visitor's own columns over it.
-DEFAULT_COLUMN_PRESET = "🏃 Run Overview"
-DEFAULT_PRESET_COLUMNS = dict(COLUMN_PRESETS)[DEFAULT_COLUMN_PRESET]
+# The table opens with every column showing (the Presets menu's All Columns).
+# Only a default -- stateSave restores a returning visitor's own columns over it.
+DEFAULT_COLUMN_PRESET = ALL_COLUMNS_PRESET
 
 
 # Fixed sessionStorage keys so the page's setup survives a view switch, which
@@ -822,7 +820,7 @@ def seq_server(seq_df, input):
                         # Relabelled with the active preset by the draw callback.
                         "className": "dt-preset-menu",
                         "buttons": [
-                            select_all_columns_button(),
+                            all_columns_preset_button(dat.columns, table_key="sequencing"),
                             deselect_all_columns_button(),
                             *(
                                 visibility_preset_button(
@@ -967,7 +965,7 @@ def seq_server(seq_df, input):
                           report_row_state=True,
                           default_preset=DEFAULT_COLUMN_PRESET,
                       ),
-                      columnDefs=preset_column_defs(DEFAULT_PRESET_COLUMNS, dat.columns) + [
+                      columnDefs=[
                           {
                               'targets': comment_index,
                               'className': 'left-column',

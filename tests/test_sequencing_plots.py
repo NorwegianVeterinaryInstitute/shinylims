@@ -9,7 +9,6 @@ import pytest
 from shinylims.features.sequencing import (
     COLUMN_PRESETS,
     DEFAULT_COLUMN_PRESET,
-    DEFAULT_PRESET_COLUMNS,
     PLOT_HEIGHT_DEFAULT,
     PLOT_HEIGHT_MAX,
     PLOT_HEIGHT_MIN,
@@ -28,6 +27,7 @@ from shinylims.features.sequencing import (
     supports_trendline,
     trendline_equation_text,
 )
+from shinylims.ui_helpers.table_controls import ALL_COLUMNS_PRESET
 
 
 def test_numeric_avg_fragment_size_parses_single_value():
@@ -308,11 +308,11 @@ def test_every_column_preset_shows_a_run_identifier():
         assert {"Run ID", "seq_limsid"} & set(columns), f"{label} has no run identifier"
 
 
-def test_default_preset_is_one_of_the_presets_on_the_menu():
-    """The toolbar labels the default by name, so a default that no button can
-    re-apply would leave the visitor unable to get back to it."""
-    assert DEFAULT_COLUMN_PRESET in dict(COLUMN_PRESETS)
-    assert DEFAULT_PRESET_COLUMNS == dict(COLUMN_PRESETS)[DEFAULT_COLUMN_PRESET]
+def test_table_starts_on_the_all_columns_preset():
+    """The toolbar labels the default by name; All Columns is the button that
+    re-applies it, so no named preset may reuse that label."""
+    assert DEFAULT_COLUMN_PRESET == ALL_COLUMNS_PRESET
+    assert ALL_COLUMNS_PRESET not in dict(COLUMN_PRESETS)
 
 
 def test_clamp_plot_height_keeps_the_split_usable():

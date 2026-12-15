@@ -12,18 +12,18 @@ from itables.javascript import JavascriptFunction
 import pandas as pd
 import io
 from shinylims.ui_helpers.table_controls import (
+    ALL_COLUMNS_PRESET,
     COLVIS_COLUMN_TEXT,
     searchbuilder_title_defs,
     DATE_VALUE_RENDERER,
     FILTER_BUILDER_LANGUAGE,
     batch_filter_button,
+    all_columns_preset_button,
     build_filter_status_bar,
     clear_all_filters_script,
     deselect_all_columns_button,
     export_options,
     filter_state_draw_callback,
-    preset_column_defs,
-    select_all_columns_button,
     truncated_text_renderer,
     visibility_preset_button,
 )
@@ -83,11 +83,9 @@ COLUMN_PRESETS = [
     ]),
 ]
 
-# The table opens on this one rather than all 31 columns: a first-time visitor
-# gets a readable sample list instead of a wall of horizontal scroll. Only a
-# default -- stateSave restores a returning visitor's own columns over it.
-DEFAULT_COLUMN_PRESET = "🧫 Sample Overview"
-DEFAULT_PRESET_COLUMNS = dict(COLUMN_PRESETS)[DEFAULT_COLUMN_PRESET]
+# The table opens with every column showing (the Presets menu's All Columns).
+# Only a default -- stateSave restores a returning visitor's own columns over it.
+DEFAULT_COLUMN_PRESET = ALL_COLUMNS_PRESET
 
 
 def _find_batch_filter_matches(
@@ -727,7 +725,7 @@ def samples_server(samples_df, input):
                         # Relabelled with the active preset by the draw callback.
                         "className": "dt-preset-menu",
                         "buttons": [
-                            select_all_columns_button(),
+                            all_columns_preset_button(dat.columns, table_key="samples"),
                             deselect_all_columns_button(),
                             *(
                                 visibility_preset_button(
@@ -849,7 +847,7 @@ def samples_server(samples_df, input):
                     default_preset=DEFAULT_COLUMN_PRESET,
                     reorderable_column_filters=True,
                 ),
-                columnDefs=preset_column_defs(DEFAULT_PRESET_COLUMNS, dat.columns) + [
+                columnDefs=[
                     {"className": "dt-center", "targets": "_all"},
                     {"width": "200px", "targets": "_all"},
                     {

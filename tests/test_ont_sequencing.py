@@ -6,7 +6,6 @@ import shinylims.integrations.queries.ont_sequencing as ont_queries
 from shinylims.features.ont_sequencing import (
     COLUMN_PRESETS,
     DEFAULT_COLUMN_PRESET,
-    DEFAULT_PRESET_COLUMNS,
     ONT_SEQ_TABLE_STATE_KEY,
     TABLE_KEY,
 )
@@ -17,6 +16,7 @@ from shinylims.integrations.queries.ont_sequencing import (
     _n50_kb,
     build_ont_sequencing_run_rows,
 )
+from shinylims.ui_helpers.table_controls import ALL_COLUMNS_PRESET
 
 
 def _process(processid: int, luid: str | None = None) -> ProcessRecord:
@@ -38,8 +38,11 @@ def test_presets_only_name_columns_the_query_produces():
         assert not unknown, f"{label} names columns the query does not build: {unknown}"
 
 
-def test_default_preset_is_on_the_menu():
-    assert DEFAULT_PRESET_COLUMNS == dict(COLUMN_PRESETS)[DEFAULT_COLUMN_PRESET]
+def test_table_starts_on_the_all_columns_preset():
+    """The toolbar labels the default by name; All Columns is the button that
+    re-applies it, so no named preset may reuse that label."""
+    assert DEFAULT_COLUMN_PRESET == ALL_COLUMNS_PRESET
+    assert ALL_COLUMNS_PRESET not in dict(COLUMN_PRESETS)
 
 
 def test_table_key_and_state_key_are_not_shared_with_other_tables():
