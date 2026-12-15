@@ -8,6 +8,7 @@ on:
   push:
     branches:
       - main  # Trigger when pushing to main
+      - feature/ont-routing-shiny-followup
 jobs:
   update-branches:
     runs-on: ubuntu-latest
