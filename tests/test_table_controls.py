@@ -5,7 +5,9 @@ from pathlib import Path
 from itables.javascript import JavascriptFunction, get_keys_to_be_evaluated
 
 from shinylims.ui_helpers.table_controls import (
+    ALL_COLUMNS_PRESET,
     EXPORT_HEADER_FORMAT,
+    all_columns_preset_button,
     export_options,
     filter_state_draw_callback,
     preset_column_defs,
@@ -15,7 +17,7 @@ from shinylims.ui_helpers.table_controls import (
 
 FEATURE_MODULES = [
     Path(__file__).resolve().parents[1] / "src" / "shinylims" / "features" / name
-    for name in ("projects.py", "samples.py", "sequencing.py")
+    for name in ("projects.py", "samples.py", "sequencing.py", "ont_sequencing.py")
 ]
 
 
@@ -121,6 +123,17 @@ def test_visibility_preset_button_still_accepts_raw_indexes():
 
     assert "dt.column(2).visible(true)" in js
     assert "dt.column(5).visible(true)" in js
+
+
+def test_all_columns_preset_shows_every_column_and_is_tracked():
+    button = all_columns_preset_button(["a", "b", "c"], table_key="demo")
+    js = str(button["action"])
+
+    assert button["text"] == ALL_COLUMNS_PRESET
+    for index in range(3):
+        assert f"dt.column({index}).visible(true)" in js
+    # Tracked like any preset, so the toolbar can name it as the active one.
+    assert "window.__demoSyncPreset" in js
 
 
 def test_preset_column_defs_hide_everything_outside_the_preset():

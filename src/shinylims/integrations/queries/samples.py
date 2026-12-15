@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from sqlalchemy import case, func, select
@@ -22,6 +23,7 @@ from shinylims.integrations.clarity_models import (
     OutputMapping,
     Process,
     ProcessIOTracker,
+    ProcessType,
     Project,
     ReagentLabel,
     Researcher,
@@ -38,13 +40,19 @@ from shinylims.integrations.queries._shared import (
     _process_record,
 )
 
-ALLOWED_SAMPLE_TYPES = (
-    "WGS colonies - freezer",
-    "WGS colonies - dish",
-    "WGS DNA",
-    "Prepared Pool",
-    "Prepared Libraries",
+# Pre-extracted DNA: `DNA` from the v2 submission forms (ONT routing rework, live
+# 2026-12-11); `WGS DNA` / `ONT DNA` stay on older samples and mean the same.
+# Mirrors PRE_EXTRACTED_SAMPLE_TYPES in nvi_lims_epps common/sample_types.py.
+PRE_EXTRACTED_SAMPLE_TYPES = frozenset({"DNA", "WGS DNA", "ONT DNA"})
+COLONY_SAMPLE_TYPES = frozenset({"WGS colonies - freezer", "WGS colonies - dish"})
+PREPARED_SAMPLE_TYPES = frozenset({"Prepared Pool", "Prepared Libraries"})
+
+ALLOWED_SAMPLE_TYPES = tuple(
+    sorted(COLONY_SAMPLE_TYPES | PRE_EXTRACTED_SAMPLE_TYPES | PREPARED_SAMPLE_TYPES)
 )
+
+PLATFORM_ILLUMINA = "Illumina"
+PLATFORM_ONT = "ONT"
 
 
 # ---------------------------------------------------------------------------
@@ -69,6 +77,48 @@ def _split_luid_list(raw_value: str | None) -> list[str]:
     if not raw_value:
         return []
     return [part.strip() for part in str(raw_value).split(",") if part.strip()]
+
+
+def _sum_prices(values: list[str | None]) -> str | None:
+    """Total of all billings of a sample (one per platform since Billing v2.3).
+
+    Values are `Price (NOK)` strings. Summed as Decimal so `61.3 + 585.4` stays
+    `646.7`. An unparsable value is not dropped silently: the raw values are
+    shown instead so the total never looks complete when it is not.
+    """
+    texts = [str(value).strip() for value in values if value is not None and str(value).strip()]
+    if not texts:
+        return None
+    try:
+        total = sum((Decimal(text) for text in texts), Decimal(0))
+    except InvalidOperation:
+        return ", ".join(texts)
+    return format(total.normalize(), "f")
+
+
+def _prep_platform(process_type_name: str | None) -> str:
+    """Platform of a prep step in `prep_limsid`, by its master step name.
+
+    `Nanopore Prep (...)` is ONT; `Prep Hamilton (...)` and anything else is
+    Illumina (all prep steps were Illumina before Nanopore). The master steps
+    are reused by Illumina DNA Prep v4.0 / Nanopore Prep & Seq v2.0, so old
+    and new samples classify the same way.
+    """
+    name = (process_type_name or "").lower()
+    if "nanopore" in name or name.startswith("ont "):
+        return PLATFORM_ONT
+    return PLATFORM_ILLUMINA
+
+
+def _latest_process(processes: list[ProcessRecord]) -> ProcessRecord | None:
+    """Most recent process; ties and missing dates keep list (= LIMS append) order."""
+    latest: ProcessRecord | None = None
+    for process in processes:
+        if latest is None or latest.daterun is None or (
+            process.daterun is not None and process.daterun >= latest.daterun
+        ):
+            latest = process
+    return latest
 
 
 def _clean_genus_value(genus_raw: str | None) -> str:
@@ -145,6 +195,7 @@ def _load_sample_udf_rows(session: Session, open_projects_only: bool) -> list[An
             func.max(case((SampleUdfView.udfname == "extractions_limsid", SampleUdfView.udfvalue))).label("extractions_limsid"),
             func.max(case((SampleUdfView.udfname == "Increased Pooling (%)", SampleUdfView.udfvalue))).label("increased_pooling"),
             func.max(case((SampleUdfView.udfname == "Extraction Number", SampleUdfView.udfvalue))).label("sample_extraction_number"),
+            func.max(case((SampleUdfView.udfname == "Planned Sequencing Platform", SampleUdfView.udfvalue))).label("planned_platform"),
         )
         .group_by(SampleUdfView.sampleid)
         .subquery()
@@ -179,6 +230,7 @@ def _load_sample_udf_rows(session: Session, open_projects_only: bool) -> list[An
             udf_subquery.c.extractions_limsid,
             udf_subquery.c.increased_pooling,
             udf_subquery.c.sample_extraction_number,
+            udf_subquery.c.planned_platform,
         )
         .join(Process, Process.processid == Sample.processid)
         .join(Project, Project.projectid == Sample.projectid)
@@ -213,6 +265,17 @@ def _load_processes_by_luid(session: Session, process_luids: list[str]) -> dict[
         if row.luid:
             result[row.luid] = _process_record(row)
     return result
+
+
+def _load_process_type_names(session: Session, type_ids: list[int]) -> dict[int, str]:
+    if not type_ids:
+        return {}
+
+    rows = session.execute(
+        select(ProcessType.typeid, ProcessType.displayname)
+        .where(ProcessType.typeid.in_(type_ids))
+    ).all()
+    return {typeid: displayname for typeid, displayname in rows if displayname}
 
 
 def _load_process_sample_output_analytes(
@@ -394,6 +457,10 @@ def build_sample_rows(
     stage_started_at = time.perf_counter()
     processes_by_luid = _load_processes_by_luid(session, sorted(referenced_process_luids))
     referenced_process_ids = sorted({process.processid for process in processes_by_luid.values()})
+    process_type_names = _load_process_type_names(
+        session,
+        sorted({process.typeid for process in processes_by_luid.values() if process.typeid is not None}),
+    )
     _log_pg_timing(
         "build_sample_rows.load_processes_by_luid",
         stage_started_at,
@@ -445,6 +512,7 @@ def build_sample_rows(
             "Extraction Number",
             "Price (NOK)",
             "Analysis Description",
+            "QC Fail Reason",
         },
     )
     artifact_locations = _load_artifact_locations(session, artifact_id_list)
@@ -465,19 +533,21 @@ def build_sample_rows(
         if row.controltypeid is not None or row.sample_type == "Controls":
             continue
 
-        is_prepared = row.sample_type in {"Prepared Pool", "Prepared Libraries"}
-        is_wgs = row.sample_type in {"WGS colonies - freezer", "WGS colonies - dish", "WGS DNA"}
-        if not (is_prepared or is_wgs):
+        is_prepared = row.sample_type in PREPARED_SAMPLE_TYPES
+        is_pre_extracted = row.sample_type in PRE_EXTRACTED_SAMPLE_TYPES
+        is_lab_dna = is_pre_extracted or row.sample_type in COLONY_SAMPLE_TYPES
+        if not (is_prepared or is_lab_dna):
             continue
 
         absorbance_values: list[str] = []
         a260_280_values: list[str] = []
         a260_230_values: list[str] = []
         fluorescence_values: list[str] = []
+        qc_fail_reasons: list[str] = []
         storage_box_values: list[str] = []
         storage_box_formatted_values: list[str] = []
         storage_well_values: list[str] = []
-        experiment_names: list[str] = []
+        experiment_names: dict[str, list[str]] = {PLATFORM_ILLUMINA: [], PLATFORM_ONT: []}
         reagent_labels: list[str] = []
         invoice_ids: list[str] = []
         price_values: list[str] = []
@@ -485,7 +555,9 @@ def build_sample_rows(
         extraction_numbers: list[str] = []
         nird_filenames: list[str] = []
 
-        for billed_luid in _split_luid_list(row.billed_limsid):
+        # One billing per platform (Billing v2.3), so the price is their sum.
+        # dict.fromkeys: a LUID listed twice must not be charged twice.
+        for billed_luid in dict.fromkeys(_split_luid_list(row.billed_limsid)):
             if billed_luid == "utenfor LIMS":
                 continue
             process_record = processes_by_luid.get(billed_luid)
@@ -517,11 +589,24 @@ def build_sample_rows(
             if file_name:
                 nird_filenames.append(file_name)
 
-        if is_wgs:
-            for qubit_luid in _split_luid_list(row.qubit_limsid):
-                process_record = processes_by_luid.get(qubit_luid)
-                if process_record is None:
-                    continue
+        if is_lab_dna:
+            qubit_processes = [
+                processes_by_luid[luid]
+                for luid in _split_luid_list(row.qubit_limsid)
+                if luid in processes_by_luid
+            ]
+            # QC Fail Reason on the QC analyte is the current verdict (written by
+            # Fluorescence in Initial DNA QC v1.0, cleared on pass). Read it from
+            # the latest Fluorescence only, so a failure on an earlier analyte
+            # (e.g. before re-extraction) does not outlive a later pass.
+            latest_qubit = _latest_process(qubit_processes)
+            if latest_qubit is not None:
+                for artifactid in process_input_artifacts.get((latest_qubit.processid, row.sample_processid), []):
+                    reason = artifact_udfs.get(artifactid, {}).get("QC Fail Reason")
+                    if reason:
+                        qc_fail_reasons.append(reason)
+
+            for process_record in qubit_processes:
                 artifact_list = process_input_artifacts.get((process_record.processid, row.sample_processid), [])
                 if not artifact_list:
                     continue
@@ -558,7 +643,8 @@ def build_sample_rows(
                     continue
                 prep_udfs = artifact_udfs.get(artifact_list[0], {})
                 if prep_udfs.get("Experiment Name"):
-                    experiment_names.append(prep_udfs["Experiment Name"])
+                    platform = _prep_platform(process_type_names.get(process_record.typeid))
+                    experiment_names[platform].append(prep_udfs["Experiment Name"])
                 for artifactid in artifact_list:
                     reagent_labels.extend(artifact_reagent_labels.get(artifactid, []))
 
@@ -573,7 +659,7 @@ def build_sample_rows(
                         extraction_numbers.append(extraction_value)
 
             extraction_number = (
-                row.sample_extraction_number if row.sample_type == "WGS DNA"
+                row.sample_extraction_number if is_pre_extracted
                 else ", ".join(extraction_numbers) if extraction_numbers else None
             )
         else:
@@ -581,7 +667,8 @@ def build_sample_rows(
             if original_artifactid is not None:
                 prepared_udfs = artifact_udfs.get(original_artifactid, {})
                 if prepared_udfs.get("Experiment Name"):
-                    experiment_names.append(prepared_udfs["Experiment Name"])
+                    # Customer-prepared libraries/pools only run on Illumina.
+                    experiment_names[PLATFORM_ILLUMINA].append(prepared_udfs["Experiment Name"])
                 reagent_labels.extend(artifact_reagent_labels.get(original_artifactid, []))
                 location = artifact_locations.get(original_artifactid, {})
                 container_name = location.get("container_name")
@@ -603,13 +690,16 @@ def build_sample_rows(
                 "Project LIMS ID": row.project_limsid,
                 "Received Date": row.datereceived,
                 "progress": row.progress,
+                "Planned Sequencing Platform": row.planned_platform,
+                "QC Fail Reason": _join_unique_non_empty(qc_fail_reasons),
                 "Species": row.species_name,
                 "Sample Name": row.sample_name,
                 "Project Name": row.project_name,
                 "submitter": _display_name(row.firstname, row.lastname),
                 "submitting_lab": row.lab_name,
                 "Project Account": row.project_account,
-                "Experiment Name": _join_unique_non_empty(experiment_names),
+                "Experiment Name (Illumina)": _join_unique_non_empty(experiment_names[PLATFORM_ILLUMINA]),
+                "Experiment Name (ONT)": _join_unique_non_empty(experiment_names[PLATFORM_ONT]),
                 "Extraction Number": extraction_number,
                 "Absorbance": ", ".join(absorbance_values) if absorbance_values else None,
                 "A260/280 ratio": ", ".join(a260_280_values) if a260_280_values else None,
@@ -622,7 +712,7 @@ def build_sample_rows(
                 "gram_stain": row.gram_stain,
                 "NIRD Filename": _join_unique_non_empty(nird_filenames),
                 "Billing Description": _join_unique_non_empty(billing_descriptions),
-                "price": _join_unique_non_empty(price_values),
+                "price": _sum_prices(price_values),
                 "nd_limsid": row.nd_limsid,
                 "qubit_limsid": row.qubit_limsid,
                 "prep_limsid": row.prep_limsid,

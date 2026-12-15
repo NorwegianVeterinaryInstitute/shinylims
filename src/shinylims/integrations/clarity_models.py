@@ -25,6 +25,13 @@ class Process(Base):
     typeid: Mapped[int | None] = mapped_column(Integer)
 
 
+class ProcessType(Base):
+    __tablename__ = "processtype"
+
+    typeid: Mapped[int] = mapped_column(Integer, primary_key=True)
+    displayname: Mapped[str | None] = mapped_column(String)
+
+
 class ProcessIOTracker(Base):
     __tablename__ = "processiotracker"
 

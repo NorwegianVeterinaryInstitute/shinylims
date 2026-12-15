@@ -15,6 +15,7 @@ import pytz
 from faicons import icon_svg
 from shiny import App, reactive, render, ui
 
+from shinylims.features.ont_sequencing import ont_seq_server, ont_seq_ui
 from shinylims.features.procedures import procedures_server, procedures_ui
 from shinylims.features.projects import projects_server, projects_ui
 from shinylims.features.reagent_overview import (
@@ -23,6 +24,7 @@ from shinylims.features.reagent_overview import (
 )
 from shinylims.features.reagents import reagents_server, reagents_ui
 from shinylims.features.samples import (
+    _split_seq_limsids,
     project_limsids_for_seq_limsids,
     seq_limsids_for_project_limsids,
     samples_server,
@@ -37,6 +39,7 @@ from shinylims.integrations.clarity_pg import (
 )
 from shinylims.integrations.data_utils import (
     fetch_all_samples_data,
+    fetch_ont_sequencing_data,
     fetch_projects_data,
     fetch_sequencing_data,
     get_app_version,
@@ -60,6 +63,8 @@ www_dir = Path(__file__).parent / "www"
 logo_path = "images/favicon/favicon-96x96.png"
 app_version = get_app_version()
 access_request_email = "hts@vetinst.no"
+# Source of truth for the per-kit QC thresholds (read by common/qc_criteria.py in the LIMS repo).
+QC_CRITERIA_URL = "https://github.com/NorwegianVeterinaryInstitute/nvi_lims_epps/blob/main/config_QC.py"
 LEGACY_METADATA_DOWNLOADS = [
     {
         "id": "legacy_sample_prep",
@@ -107,6 +112,15 @@ DASHBOARD_SECTIONS = [
                 "title": "Illumina Sequencing",
                 "description": "Inspect sequencing run metadata and performance metrics.",
                 "availability_note": "Nov 2023+",
+            },
+            {
+                "view": "ont_sequencing",
+                "button_id": "open_table_ont_sequencing",
+                "icon": "wave-square",
+                "eyebrow": "Metadata Table",
+                "title": "ONT Sequencing",
+                "description": "Inspect Nanopore runs: flow cell, kit, yield and N50.",
+                "availability_note": "Dec 2024+",
             },
         ],
     },
@@ -175,6 +189,11 @@ VIEW_DETAILS = {
         "eyebrow": "Metadata Table",
         "title": "Illumina Sequencing",
         "description": "Inspect sequencing run metadata and metrics from completed runs.",
+    },
+    "ont_sequencing": {
+        "eyebrow": "Metadata Table",
+        "title": "ONT Sequencing",
+        "description": "Inspect Nanopore sequencing runs: flow cell, kit, input, yield and N50.",
     },
     "reagents": {
         "eyebrow": "Lab Tool",
@@ -293,8 +312,10 @@ def _dashboard_section(section: dict[str, object], *, blocked_views: set[str] | 
             _dashboard_card(card, current_user_blocked=card["view"] in blocked_views)
             for card in cards
         ]
+        # One row however many tables there are (four since ONT Sequencing).
+        card_width = max(3, 12 // len(live_cards))
         content = [
-            ui.layout_columns(*live_cards, col_widths=[4] * len(live_cards)),
+            ui.layout_columns(*live_cards, col_widths=[card_width] * len(live_cards)),
         ]
         if LEGACY_METADATA_DOWNLOADS:
             content.append(_dashboard_archive_disclosure())
@@ -468,20 +489,23 @@ app_ui = ui.page_fluid(
 ####################
 
 class DatasetCache:
-    """Per-session cache for the four live datasets loaded from Clarity Postgres."""
+    """Per-session cache for the live metadata datasets loaded from Clarity Postgres."""
 
     def __init__(self):
         self._projects = reactive.Value(pd.DataFrame())
         self._samples = reactive.Value(pd.DataFrame())
         self._seq = reactive.Value(pd.DataFrame())
+        self._ont_seq = reactive.Value(pd.DataFrame())
 
         self._projects_meta = reactive.Value(None)
         self._samples_meta = reactive.Value(None)
         self._seq_meta = reactive.Value(None)
+        self._ont_seq_meta = reactive.Value(None)
 
         self._projects_loaded = reactive.Value(False)
         self._samples_loaded = reactive.Value(False)
         self._seq_loaded = reactive.Value(False)
+        self._ont_seq_loaded = reactive.Value(False)
 
     # --- Accessors (callable, can be passed directly to feature server functions) ---
 
@@ -493,6 +517,9 @@ class DatasetCache:
 
     def seq(self) -> pd.DataFrame:
         return self._seq.get()
+
+    def ont_seq(self) -> pd.DataFrame:
+        return self._ont_seq.get()
 
     # --- Loaders ---
 
@@ -520,6 +547,14 @@ class DatasetCache:
         self._seq_meta.set(meta)
         self._seq_loaded.set(True)
 
+    def load_ont_sequencing(self, force: bool = False) -> None:
+        if self._ont_seq_loaded.get() and not force:
+            return
+        df, meta = fetch_ont_sequencing_data()
+        self._ont_seq.set(df)
+        self._ont_seq_meta.set(meta)
+        self._ont_seq_loaded.set(True)
+
     # --- State queries ---
 
     def is_projects_loaded(self) -> bool:
@@ -531,6 +566,9 @@ class DatasetCache:
     def is_seq_loaded(self) -> bool:
         return self._seq_loaded.get()
 
+    def is_ont_seq_loaded(self) -> bool:
+        return self._ont_seq_loaded.get()
+
     def refresh_loaded(self) -> list[tuple[str, object]]:
         """Return (label, loader) pairs for all currently-loaded datasets."""
         loaders = []
@@ -540,6 +578,8 @@ class DatasetCache:
             loaders.append(("samples", lambda: self.load_samples(force=True)))
         if self._seq_loaded.get():
             loaders.append(("sequencing", lambda: self.load_sequencing(force=True)))
+        if self._ont_seq_loaded.get():
+            loaders.append(("ONT sequencing", lambda: self.load_ont_sequencing(force=True)))
         return loaders
 
     def timestamps(self) -> dict[str, str | None]:
@@ -547,6 +587,7 @@ class DatasetCache:
             "projects": self._projects_meta.get(),
             "samples": self._samples_meta.get(),
             "ilmn_sequencing": self._seq_meta.get(),
+            "ont_sequencing": self._ont_seq_meta.get(),
         }
 
 
@@ -646,6 +687,19 @@ def _build_data_field_sources_accordion() -> object:
             ui.p(
                 "That is how fields such as Extraction Number, Experiment Name, concentrations, billing values, run-linked filenames, reagent labels, and storage locations are assembled."
             ),
+            ui.p(
+                "Experiment Name is split by platform: each prep step in prep_limsid is classified by its master step (Nanopore Prep is ONT, everything else Illumina). Price is the sum of all billings in billed_limsid (one per platform billed). QC Fail Reason is read from the QC analyte of the latest Fluorescence step and is empty once the sample passes."
+            ),
+            ui.p(
+                "QC Fail Reason names each failed criterion with its threshold, per prep kit chosen in Select Platform & Prep Kit. The current thresholds are kept in ",
+                ui.a(
+                    "config_QC.py (QC_CRITERIA)",
+                    href=QC_CRITERIA_URL,
+                    target="_blank",
+                    rel="noopener noreferrer",
+                ),
+                " in the LIMS scripts repository.",
+            ),
             value="samples",
         ),
         ui.accordion_panel(
@@ -667,6 +721,19 @@ def _build_data_field_sources_accordion() -> object:
             ),
             value="sequencing",
         ),
+        ui.accordion_panel(
+            "ONT Sequencing",
+            ui.p(
+                "Entry point: processes of the master step Nanopore Sequencing (Nanopore Prep & Seq v1.4), found by name. Nanopore Prep & Seq v2.0 reuses that master step, so runs from the old and the new protocol are read the same way."
+            ),
+            ui.p(
+                "Flow cell ID and type, kit, total input, estimated yield, N50 and comment are process UDFs on the sequencing step (parsed from the MinKNOW run report)."
+            ),
+            ui.p(
+                "From each run the app walks the input pool back to its pooling step and the libraries in it: Experiment Name comes from the libraries, the prep input amount from their Nanopore Prep step, and species and sample count from the samples in the pool."
+            ),
+            value="ont_sequencing",
+        ),
         open=False,
         multiple=True,
     )
@@ -677,7 +744,8 @@ def _build_info_modal(formatted_info: dict[str, str], ssl_info: dict[str, str]) 
     timestamp_items = [
         ("Projects", formatted_info["projects"]),
         ("Samples", formatted_info["samples"]),
-        ("Sequencing", formatted_info["ilmn_sequencing"]),
+        ("Illumina Sequencing", formatted_info["ilmn_sequencing"]),
+        ("ONT Sequencing", formatted_info["ont_sequencing"]),
         ("App Last Refreshed", formatted_info["app_refresh"]),
     ]
 
@@ -730,6 +798,7 @@ def server(input, output, session):
     projects_controller = projects_server(cache.projects, input)
     samples_controller = samples_server(cache.samples, input)
     seq_controller = seq_server(cache.seq, input)
+    ont_seq_controller = ont_seq_server(cache.ont_seq, input)
 
     db_warning_state = reactive.Value(None)
     shown_db_warning_state = reactive.Value(None)
@@ -757,6 +826,7 @@ def server(input, output, session):
         "projects": (cache.load_projects, cache.is_projects_loaded),
         "samples": (cache.load_samples, cache.is_samples_loaded),
         "sequencing": (cache.load_sequencing, cache.is_seq_loaded),
+        "ont_sequencing": (cache.load_ont_sequencing, cache.is_ont_seq_loaded),
     }
 
     def _open_metadata_view(view: str) -> None:
@@ -765,7 +835,7 @@ def server(input, output, session):
         loader, is_loaded = _METADATA_LOADERS[view]
         if not is_loaded():
             with ui.Progress(min=1, max=1) as p:
-                p.set(message=f"Loading {view}...")
+                p.set(message=f"Loading {view.replace('_', ' ')}...")
                 _run_load_step(view, loader)
 
     def update_database_data():
@@ -779,6 +849,7 @@ def server(input, output, session):
                     ("projects", cache.load_projects),
                     ("samples", cache.load_samples),
                     ("sequencing", cache.load_sequencing),
+                    ("ONT sequencing", cache.load_ont_sequencing),
                 ]
 
             for idx, (label, loader) in enumerate(active_loaders, start=1):
@@ -800,7 +871,7 @@ def server(input, output, session):
         ts = cache.timestamps()
         display_info = {
             key: _format_display_timestamp(ts[key]) if ts[key] else "Not loaded yet"
-            for key in ("projects", "samples", "ilmn_sequencing")
+            for key in ("projects", "samples", "ilmn_sequencing", "ont_sequencing")
         }
         display_info["app_refresh"] = datetime.now(pytz.timezone("Europe/Oslo")).strftime("%Y-%m-%d %H:%M")
         return display_info
@@ -820,6 +891,11 @@ def server(input, output, session):
     def _open_sequencing():
         _open_metadata_view("sequencing")
 
+    @reactive.Effect
+    @reactive.event(input.open_table_ont_sequencing)
+    def _open_ont_sequencing():
+        _open_metadata_view("ont_sequencing")
+
     # Direct switch between metadata tables (from the detail header quick-nav)
     @reactive.Effect
     @reactive.event(input.nav_projects)
@@ -837,10 +913,13 @@ def server(input, output, session):
         _open_metadata_view("sequencing")
 
     @reactive.Effect
-    @reactive.event(input.view_run_samples)
-    def _view_samples_for_run():
-        """Cross-link: filter the Samples view to the run(s) selected in Sequencing."""
-        selection = seq_controller["get_selected_runs"]()
+    @reactive.event(input.nav_ont_sequencing)
+    def _nav_ont_sequencing():
+        _open_metadata_view("ont_sequencing")
+
+    def _show_samples_for_runs(controller) -> None:
+        """Cross-link: filter the Samples view to the run(s) selected on a sequencing page."""
+        selection = controller["get_selected_runs"]()
         if not selection:
             ui.notification_show(
                 "Select one or more run rows in the table first.",
@@ -859,11 +938,9 @@ def server(input, output, session):
         samples_controller["set_run_filter"](seq_ids, label)
         _navigate("samples")
 
-    @reactive.Effect
-    @reactive.event(input.view_run_projects)
-    def _view_projects_for_run():
+    def _show_projects_for_runs(controller) -> None:
         """Cross-link: filter the Projects view to projects present in selected runs."""
-        selection = seq_controller["get_selected_runs"]()
+        selection = controller["get_selected_runs"]()
         if not selection:
             ui.notification_show(
                 "Select one or more run rows in the table first.",
@@ -895,6 +972,65 @@ def server(input, output, session):
         label = ", ".join(dict.fromkeys(run_labels)) if run_labels else None
         projects_controller["set_project_filter"](project_ids, label)
         _navigate("projects")
+
+    @reactive.Effect
+    @reactive.event(input.view_run_samples)
+    def _view_samples_for_run():
+        _show_samples_for_runs(seq_controller)
+
+    @reactive.Effect
+    @reactive.event(input.view_run_projects)
+    def _view_projects_for_run():
+        _show_projects_for_runs(seq_controller)
+
+    @reactive.Effect
+    @reactive.event(input.view_ont_run_samples)
+    def _view_samples_for_ont_run():
+        _show_samples_for_runs(ont_seq_controller)
+
+    @reactive.Effect
+    @reactive.event(input.view_ont_run_projects)
+    def _view_projects_for_ont_run():
+        _show_projects_for_runs(ont_seq_controller)
+
+    def _show_related_runs(seq_ids, label: str | None, source: str) -> None:
+        """Open the sequencing page(s) holding ``seq_ids``, filtered to them.
+
+        A sample's seq_limsid can name Illumina and ONT runs alike. The ONT
+        dataset is small, so it is loaded to tell them apart; anything not on
+        it is Illumina (as before ONT had its own page). Both pages get the
+        filter; with runs on both, Illumina opens and a note points to ONT.
+        """
+        if not cache.is_ont_seq_loaded():
+            with ui.Progress(min=1, max=1) as p:
+                p.set(message="Loading ONT sequencing runs...")
+                _run_load_step("ONT sequencing", cache.load_ont_sequencing)
+
+        wanted = set()
+        for seq_id in seq_ids:
+            wanted.update(_split_seq_limsids(seq_id))
+        ont_ids = wanted & ont_seq_controller["seq_limsids"]()
+        illumina_ids = wanted - ont_ids
+
+        # Always set both: an empty set clears a filter left by an earlier cross-link.
+        ont_seq_controller["set_seq_filter"](ont_ids, label, source=source)
+        seq_controller["set_seq_filter"](illumina_ids, label, source=source)
+        if not illumina_ids:
+            _navigate("ont_sequencing")
+            return
+
+        if not cache.is_seq_loaded():
+            with ui.Progress(min=1, max=1) as p:
+                p.set(message="Loading sequencing runs...")
+                _run_load_step("sequencing", cache.load_sequencing)
+        _navigate("sequencing")
+        if ont_ids:
+            ui.notification_show(
+                f"{len(ont_ids)} related ONT run(s) are on the ONT Sequencing page, "
+                "already filtered to them.",
+                type="message",
+                duration=6,
+            )
 
     def _selection_label(labels) -> str | None:
         """Build a compact label for a cross-table filter status line."""
@@ -963,17 +1099,7 @@ def server(input, output, session):
                 duration=4,
             )
             return
-        if not cache.is_seq_loaded():
-            with ui.Progress(min=1, max=1) as p:
-                p.set(message="Loading sequencing runs...")
-                _run_load_step("sequencing", cache.load_sequencing)
-
-        seq_controller["set_seq_filter"](
-            seq_ids,
-            _selection_label(sample_labels),
-            source="samples",
-        )
-        _navigate("sequencing")
+        _show_related_runs(seq_ids, _selection_label(sample_labels), source="samples")
 
     @reactive.Effect
     @reactive.event(input.view_project_samples)
@@ -1031,17 +1157,7 @@ def server(input, output, session):
                 duration=4,
             )
             return
-        if not cache.is_seq_loaded():
-            with ui.Progress(min=1, max=1) as p:
-                p.set(message="Loading sequencing runs...")
-                _run_load_step("sequencing", cache.load_sequencing)
-
-        seq_controller["set_seq_filter"](
-            seq_ids,
-            _selection_label(project_labels),
-            source="projects",
-        )
-        _navigate("sequencing")
+        _show_related_runs(seq_ids, _selection_label(project_labels), source="projects")
 
     # Legacy metadata archive downloads (served from Posit Connect pins)
     def _download_legacy_pin(pin_name: str) -> str:
@@ -1159,7 +1275,7 @@ def server(input, output, session):
         if current_view.get() == "dashboard":
             return None
 
-        metadata_table_views = {"projects", "samples", "sequencing"}
+        metadata_table_views = {"projects", "samples", "sequencing", "ont_sequencing"}
         toolbar_children = []
         if db_warning_state.get():
             toolbar_children.append(
@@ -1181,7 +1297,8 @@ def server(input, output, session):
                     for view, label in (
                         ("projects", "Projects"),
                         ("samples", "Samples"),
-                        ("sequencing", "Sequencing"),
+                        ("sequencing", "Illumina"),
+                        ("ont_sequencing", "ONT"),
                     )
                 ],
                 class_="btn-group btn-group-sm detail-view-switcher",
@@ -1231,7 +1348,9 @@ def server(input, output, session):
             ui.tags.br(),
             f"Samples: {formatted_info['samples']}",
             ui.tags.br(),
-            f"Sequencing: {formatted_info['ilmn_sequencing']}",
+            f"Illumina sequencing: {formatted_info['ilmn_sequencing']}",
+            ui.tags.br(),
+            f"ONT sequencing: {formatted_info['ont_sequencing']}",
             ui.tags.br(),
             ui.tags.br(),
             ui.tags.strong("App last refreshed:"),
@@ -1304,6 +1423,9 @@ def server(input, output, session):
 
         if current_view.get() == "sequencing":
             return _detail_shell("sequencing", seq_ui())
+
+        if current_view.get() == "ont_sequencing":
+            return _detail_shell("ont_sequencing", ont_seq_ui())
 
         if current_view.get() == "reagents":
             if not is_allowed_reagents_user(session):

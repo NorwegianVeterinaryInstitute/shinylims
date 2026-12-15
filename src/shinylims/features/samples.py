@@ -12,18 +12,18 @@ from itables.javascript import JavascriptFunction
 import pandas as pd
 import io
 from shinylims.ui_helpers.table_controls import (
+    ALL_COLUMNS_PRESET,
     COLVIS_COLUMN_TEXT,
     searchbuilder_title_defs,
     DATE_VALUE_RENDERER,
     FILTER_BUILDER_LANGUAGE,
     batch_filter_button,
+    all_columns_preset_button,
     build_filter_status_bar,
     clear_all_filters_script,
     deselect_all_columns_button,
     export_options,
     filter_state_draw_callback,
-    preset_column_defs,
-    select_all_columns_button,
     truncated_text_renderer,
     visibility_preset_button,
 )
@@ -48,12 +48,15 @@ SAMPLES_TABLE_STATE_KEY = "shinylims_samples_dt_state"
 COLUMN_PRESETS = [
     # What the sample is, who it belongs to, and how far it has got.
     ("🧫 Sample Overview", [
-        "LIMS ID", "Received Date", "progress", "Species",
-        "Sample Name", "Project Name", "Experiment Name",
+        "LIMS ID", "Received Date", "progress", "Planned Sequencing Platform",
+        "Species", "Sample Name", "Project Name",
+        "Experiment Name (Illumina)", "Experiment Name (ONT)",
     ]),
-    # Nanodrop and Qubit readings, with the steps that produced them.
+    # Nanodrop and Qubit readings, with the steps that produced them. The plan
+    # sits next to the QC verdict so a platform dropped at QC is obvious.
     ("🔬 QC Metrics", [
         "LIMS ID", "Sample Name", "Species", "Extraction Number",
+        "Planned Sequencing Platform", "QC Fail Reason",
         "Absorbance", "A260/280 ratio", "A260/230 ratio", "Fluorescence",
         "nd_limsid", "qubit_limsid",
     ]),
@@ -64,7 +67,8 @@ COLUMN_PRESETS = [
     ]),
     # Library prep through to delivered data.
     ("🧬 Prep & Sequencing", [
-        "LIMS ID", "Sample Name", "Experiment Name", "Increased Pooling (%)",
+        "LIMS ID", "Sample Name", "Planned Sequencing Platform",
+        "Experiment Name (Illumina)", "Experiment Name (ONT)", "Increased Pooling (%)",
         "Reagent Label", "prep_limsid", "seq_limsid", "NIRD Filename",
     ]),
     # What gets invoiced, and against which account.
@@ -79,11 +83,9 @@ COLUMN_PRESETS = [
     ]),
 ]
 
-# The table opens on this one rather than all 31 columns: a first-time visitor
-# gets a readable sample list instead of a wall of horizontal scroll. Only a
-# default -- stateSave restores a returning visitor's own columns over it.
-DEFAULT_COLUMN_PRESET = "🧫 Sample Overview"
-DEFAULT_PRESET_COLUMNS = dict(COLUMN_PRESETS)[DEFAULT_COLUMN_PRESET]
+# The table opens with every column showing (the Presets menu's All Columns).
+# Only a default -- stateSave restores a returning visitor's own columns over it.
+DEFAULT_COLUMN_PRESET = ALL_COLUMNS_PRESET
 
 
 def _find_batch_filter_matches(
@@ -650,7 +652,12 @@ def samples_server(samples_df, input):
 
         # Indices for columns whose content is truncated with a hover tooltip
         nird_filename_index = dat.columns.get_loc("NIRD Filename") if "NIRD Filename" in dat.columns else -1
-        experiment_name_index = dat.columns.get_loc("Experiment Name") if "Experiment Name" in dat.columns else -1
+        experiment_name_indices = [
+            dat.columns.get_loc(col)
+            for col in ("Experiment Name (Illumina)", "Experiment Name (ONT)")
+            if col in dat.columns
+        ]
+        qc_fail_reason_index = dat.columns.get_loc("QC Fail Reason") if "QC Fail Reason" in dat.columns else -1
         billing_description_index = dat.columns.get_loc("Billing Description") if "Billing Description" in dat.columns else -1
         reagent_label_index = dat.columns.get_loc("Reagent Label") if "Reagent Label" in dat.columns else -1
 
@@ -718,7 +725,7 @@ def samples_server(samples_df, input):
                         # Relabelled with the active preset by the draw callback.
                         "className": "dt-preset-menu",
                         "buttons": [
-                            select_all_columns_button(),
+                            all_columns_preset_button(dat.columns, table_key="samples"),
                             deselect_all_columns_button(),
                             *(
                                 visibility_preset_button(
@@ -840,7 +847,7 @@ def samples_server(samples_df, input):
                     default_preset=DEFAULT_COLUMN_PRESET,
                     reorderable_column_filters=True,
                 ),
-                columnDefs=preset_column_defs(DEFAULT_PRESET_COLUMNS, dat.columns) + [
+                columnDefs=[
                     {"className": "dt-center", "targets": "_all"},
                     {"width": "200px", "targets": "_all"},
                     {
@@ -855,11 +862,17 @@ def samples_server(samples_df, input):
                         "render": truncated_text_renderer(max_chars=172, max_width_px=805),
                     } if nird_filename_index != -1 else {},
                     {
-                        "targets": experiment_name_index,
+                        "targets": experiment_name_indices,
                         "className": "left-column",
                         "width": "260px",
                         "render": truncated_text_renderer(max_chars=60, max_width_px=260),
-                    } if experiment_name_index != -1 else {},
+                    } if experiment_name_indices else {},
+                    {
+                        "targets": qc_fail_reason_index,
+                        "className": "left-column",
+                        "width": "320px",
+                        "render": truncated_text_renderer(max_chars=80, max_width_px=320),
+                    } if qc_fail_reason_index != -1 else {},
                     {
                         "targets": billing_description_index,
                         "className": "left-column",
