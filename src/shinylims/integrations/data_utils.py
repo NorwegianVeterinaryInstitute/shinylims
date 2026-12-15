@@ -44,6 +44,10 @@ from shinylims.integrations.queries import (
 # TRANSFORMATIONS #
 ####################
 
+# Columns holding Clarity process LUIDs, shown as links to the step in Clarity.
+LIMSID_LINK_COLUMNS = ('seq_limsid', 'nd_limsid', 'qubit_limsid', 'prep_limsid', 'billed_limsid')
+
+
 def transform_to_html(limsid):
     '''Transform LIMS IDs to HTML links.'''
 
@@ -129,13 +133,12 @@ def _format_sequencing_dataframe(df: pd.DataFrame) -> pd.DataFrame:
 
     df = df.replace(np.nan, '', regex=True)
 
-    for col in ['seq_limsid', 'nd_limsid', 'qubit_limsid', 'prep_limsid']:
+    for col in LIMSID_LINK_COLUMNS:
         if col in df.columns:
             df[col] = df[col].apply(transform_to_html)
 
     html_columns = {
-        col for col in ['seq_limsid', 'nd_limsid', 'qubit_limsid', 'prep_limsid']
-        if col in df.columns
+        col for col in LIMSID_LINK_COLUMNS if col in df.columns
     }
     return sanitize_dataframe_strings(df, skip_columns=html_columns)
 
@@ -147,7 +150,7 @@ def _format_samples_dataframe(df: pd.DataFrame, *, meta_created: str) -> tuple[p
 
     df = df.replace(np.nan, '', regex=True)
 
-    for col in ['seq_limsid', 'nd_limsid', 'qubit_limsid', 'prep_limsid']:
+    for col in LIMSID_LINK_COLUMNS:
         if col in df.columns:
             df[col] = df[col].apply(transform_to_html)
 
@@ -156,7 +159,7 @@ def _format_samples_dataframe(df: pd.DataFrame, *, meta_created: str) -> tuple[p
         df[col] = df[col].apply(transform_comments_to_html)
 
     html_columns = set(comment_columns) | {
-        col for col in ['seq_limsid', 'nd_limsid', 'qubit_limsid', 'prep_limsid'] if col in df.columns
+        col for col in LIMSID_LINK_COLUMNS if col in df.columns
     } | ({'Storage Box'} if 'Storage Box' in df.columns else set())
     df = sanitize_dataframe_strings(df, skip_columns=html_columns)
 

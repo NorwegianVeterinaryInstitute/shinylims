@@ -209,6 +209,16 @@ def test_format_samples_comment_newlines_converted_to_br():
     assert "<br>" in result_df["comment"][0]
 
 
+def test_format_samples_billed_limsid_links_each_billing():
+    """One billing per platform: each LUID links; "utenfor LIMS" stays text."""
+    df = pd.DataFrame({"billed_limsid": ["24-101, 24-202", "utenfor LIMS"]})
+    result_df, _ = _format_samples_dataframe(df, meta_created="2024-01-01")
+    linked = result_df["billed_limsid"][0]
+    assert 'href="https://nvi-prod.claritylims.com/clarity/work-complete/101"' in linked
+    assert 'href="https://nvi-prod.claritylims.com/clarity/work-complete/202"' in linked
+    assert result_df["billed_limsid"][1] == "utenfor LIMS"
+
+
 def test_format_samples_returns_meta_created_unchanged():
     df = pd.DataFrame({"Sample Name": ["S1"]})
     _, meta = _format_samples_dataframe(df, meta_created="2024-01-01T12:00:00")
