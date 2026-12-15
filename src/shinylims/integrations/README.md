@@ -94,5 +94,7 @@ See `.env.example` in the project root for the full list. Key groups:
   `CLARITY_PG_USER`, `CLARITY_PG_PASSWORD`, plus optional SSL vars
 - **REST API**: `LIMS_BASE_URL`, `LIMS_API_USER`, `LIMS_API_PASS`
 - **Sequencing filter**: `CLARITY_PG_SEQUENCING_TYPE_IDS` (comma-separated
-  process type IDs that identify sequencing processes)
+  process type IDs that identify Illumina sequencing processes). The ONT
+  page needs no setting: it finds its runs by master step name
+  (`ONT_SEQUENCING_STEP_NAMES` in `queries/ont_sequencing.py`)
 - **Performance**: `CLARITY_PG_TIMING_ENABLED` (optional query timing logs)

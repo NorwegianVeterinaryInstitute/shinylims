@@ -25,6 +25,8 @@ import tomli
 
 from shinylims.integrations.clarity_pg import create_session
 from shinylims.integrations.queries import (
+    ONT_SEQUENCING_COLUMNS,
+    build_ont_sequencing_run_rows,
     build_project_rows,
     build_sample_rows,
     build_sequencing_run_rows,
@@ -245,6 +247,21 @@ def _fetch_sequencing_data_from_postgres() -> tuple[pd.DataFrame, str]:
     return df, datetime.datetime.now().isoformat()
 
 
+def _fetch_ont_sequencing_data_from_postgres() -> tuple[pd.DataFrame, str]:
+    """Fetch ONT sequencing rows directly from Clarity Postgres.
+
+    Unlike the Illumina page this needs no type-id configuration: the runs are
+    found by their master step name (see queries/ont_sequencing.py).
+    """
+    started_at = time.perf_counter()
+    with create_session() as session:
+        rows = build_ont_sequencing_run_rows(session)
+
+    df = pd.DataFrame(rows, columns=ONT_SEQUENCING_COLUMNS)
+    _log_pg_fetch_timing("fetch_ont_sequencing_data_from_postgres", started_at, row_count=len(df))
+    return df, datetime.datetime.now().isoformat()
+
+
 def _fetch_samples_data_from_postgres() -> tuple[pd.DataFrame, str]:
     """Fetch sample rows directly from Clarity Postgres."""
     started_at = time.perf_counter()
@@ -258,13 +275,16 @@ def _fetch_samples_data_from_postgres() -> tuple[pd.DataFrame, str]:
             "Project LIMS ID",
             "Received Date",
             "progress",
+            "Planned Sequencing Platform",
+            "QC Fail Reason",
             "Species",
             "Sample Name",
             "Project Name",
             "submitter",
             "submitting_lab",
             "Project Account",
-            "Experiment Name",
+            "Experiment Name (Illumina)",
+            "Experiment Name (ONT)",
             "Extraction Number",
             "Absorbance",
             "A260/280 ratio",
@@ -342,6 +362,13 @@ def fetch_all_samples_data():
 def fetch_sequencing_data():
     """Fetch sequencing run data directly from Clarity Postgres."""
     df, meta_created = _fetch_sequencing_data_from_postgres()
+
+    return _format_sequencing_dataframe(df), meta_created
+
+
+def fetch_ont_sequencing_data():
+    """Fetch ONT sequencing run data directly from Clarity Postgres."""
+    df, meta_created = _fetch_ont_sequencing_data_from_postgres()
 
     return _format_sequencing_dataframe(df), meta_created
 

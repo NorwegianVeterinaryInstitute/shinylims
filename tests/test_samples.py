@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
@@ -15,6 +16,16 @@ from shinylims.features.samples import (
     _split_seq_limsids,
     project_limsids_for_seq_limsids,
     seq_limsids_for_project_limsids,
+)
+from shinylims.integrations.queries._shared import ProcessRecord
+from shinylims.integrations.queries.samples import (
+    ALLOWED_SAMPLE_TYPES,
+    PLATFORM_ILLUMINA,
+    PLATFORM_ONT,
+    PRE_EXTRACTED_SAMPLE_TYPES,
+    _latest_process,
+    _prep_platform,
+    _sum_prices,
 )
 
 
@@ -152,3 +163,53 @@ def test_table_state_key_is_not_shared_with_the_sequencing_table():
     from shinylims.features.sequencing import SEQ_TABLE_STATE_KEY
 
     assert SAMPLES_TABLE_STATE_KEY != SEQ_TABLE_STATE_KEY
+
+
+# ── ONT routing rework (2026-12-11) ──────────────────────────────────────────
+
+def test_pre_extracted_dna_types_are_loaded():
+    """`DNA` (v2 forms) and legacy `ONT DNA` were dropped by the SQL filter, so
+    those samples vanished from the page and its filter dropdown."""
+    for sample_type in ("DNA", "WGS DNA", "ONT DNA"):
+        assert sample_type in PRE_EXTRACTED_SAMPLE_TYPES
+        assert sample_type in ALLOWED_SAMPLE_TYPES
+
+
+def test_sum_prices_adds_every_billing():
+    """One billing per platform: Illumina + ONT of the same price must not
+    collapse into one value (the old join deduplicated them)."""
+    assert _sum_prices(["1590", "1590"]) == "3180"
+    assert _sum_prices(["61.3", "585.4"]) == "646.7"
+    assert _sum_prices(["1250"]) == "1250"
+    assert _sum_prices(["0", "0"]) == "0"
+
+
+def test_sum_prices_empty_and_unparsable():
+    assert _sum_prices([]) is None
+    assert _sum_prices([None, " "]) is None
+    # Never a misleading partial total.
+    assert _sum_prices(["1590", "n/a"]) == "1590, n/a"
+
+
+def test_prep_platform_by_master_step():
+    assert _prep_platform("Nanopore Prep (Nanopore Prep & Seq v1.4)") == PLATFORM_ONT
+    assert _prep_platform("Prep Hamilton - Choose Index & Register Lot (Illumina DNA Prep v3.3)") == PLATFORM_ILLUMINA
+    assert _prep_platform(None) == PLATFORM_ILLUMINA
+
+
+def _process(processid: int, daterun: datetime | None) -> ProcessRecord:
+    return ProcessRecord(processid=processid, luid=f"24-{processid}", daterun=daterun,
+                         workstatus=None, techid=None, typeid=None)
+
+
+def test_latest_process_picks_most_recent_run():
+    older = _process(1, datetime(2026, 12, 1))
+    newer = _process(2, datetime(2026, 12, 15))
+    assert _latest_process([newer, older]) is newer
+    assert _latest_process([older, newer]) is newer
+    assert _latest_process([]) is None
+
+
+def test_latest_process_without_dates_keeps_list_order():
+    first, second = _process(1, None), _process(2, None)
+    assert _latest_process([first, second]) is second

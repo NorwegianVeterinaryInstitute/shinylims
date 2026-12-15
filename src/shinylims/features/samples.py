@@ -48,12 +48,15 @@ SAMPLES_TABLE_STATE_KEY = "shinylims_samples_dt_state"
 COLUMN_PRESETS = [
     # What the sample is, who it belongs to, and how far it has got.
     ("🧫 Sample Overview", [
-        "LIMS ID", "Received Date", "progress", "Species",
-        "Sample Name", "Project Name", "Experiment Name",
+        "LIMS ID", "Received Date", "progress", "Planned Sequencing Platform",
+        "Species", "Sample Name", "Project Name",
+        "Experiment Name (Illumina)", "Experiment Name (ONT)",
     ]),
-    # Nanodrop and Qubit readings, with the steps that produced them.
+    # Nanodrop and Qubit readings, with the steps that produced them. The plan
+    # sits next to the QC verdict so a platform dropped at QC is obvious.
     ("🔬 QC Metrics", [
         "LIMS ID", "Sample Name", "Species", "Extraction Number",
+        "Planned Sequencing Platform", "QC Fail Reason",
         "Absorbance", "A260/280 ratio", "A260/230 ratio", "Fluorescence",
         "nd_limsid", "qubit_limsid",
     ]),
@@ -64,7 +67,8 @@ COLUMN_PRESETS = [
     ]),
     # Library prep through to delivered data.
     ("🧬 Prep & Sequencing", [
-        "LIMS ID", "Sample Name", "Experiment Name", "Increased Pooling (%)",
+        "LIMS ID", "Sample Name", "Planned Sequencing Platform",
+        "Experiment Name (Illumina)", "Experiment Name (ONT)", "Increased Pooling (%)",
         "Reagent Label", "prep_limsid", "seq_limsid", "NIRD Filename",
     ]),
     # What gets invoiced, and against which account.
@@ -650,7 +654,12 @@ def samples_server(samples_df, input):
 
         # Indices for columns whose content is truncated with a hover tooltip
         nird_filename_index = dat.columns.get_loc("NIRD Filename") if "NIRD Filename" in dat.columns else -1
-        experiment_name_index = dat.columns.get_loc("Experiment Name") if "Experiment Name" in dat.columns else -1
+        experiment_name_indices = [
+            dat.columns.get_loc(col)
+            for col in ("Experiment Name (Illumina)", "Experiment Name (ONT)")
+            if col in dat.columns
+        ]
+        qc_fail_reason_index = dat.columns.get_loc("QC Fail Reason") if "QC Fail Reason" in dat.columns else -1
         billing_description_index = dat.columns.get_loc("Billing Description") if "Billing Description" in dat.columns else -1
         reagent_label_index = dat.columns.get_loc("Reagent Label") if "Reagent Label" in dat.columns else -1
 
@@ -855,11 +864,17 @@ def samples_server(samples_df, input):
                         "render": truncated_text_renderer(max_chars=172, max_width_px=805),
                     } if nird_filename_index != -1 else {},
                     {
-                        "targets": experiment_name_index,
+                        "targets": experiment_name_indices,
                         "className": "left-column",
                         "width": "260px",
                         "render": truncated_text_renderer(max_chars=60, max_width_px=260),
-                    } if experiment_name_index != -1 else {},
+                    } if experiment_name_indices else {},
+                    {
+                        "targets": qc_fail_reason_index,
+                        "className": "left-column",
+                        "width": "320px",
+                        "render": truncated_text_renderer(max_chars=80, max_width_px=320),
+                    } if qc_fail_reason_index != -1 else {},
                     {
                         "targets": billing_description_index,
                         "className": "left-column",
